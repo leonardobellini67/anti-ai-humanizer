@@ -235,7 +235,7 @@ CREATE TABLE rules (
 
 | ID | Rule | Detection | Severity |
 |---|---|---|---|
-| `struct_liste_simmetriche` | Lists with 5+ items of similar length | Count bullet points + stddev of item length < threshold | warning |
+| `struct_liste_simmetriche` | Lists with 5+ items of similar length | Count bullet points + stddev of item character length < 15 chars | warning |
 | `struct_voce_passiva` | Systematic passive voice | Regex: "sono stati/e", "e' stato/a", "vengono" + past participle patterns | warning |
 | `struct_hook_banale` | Banal hook with generic rhetorical question | Regex on first 2 lines: "Vuoi..?", "Ti sei mai chiesto..?", "Sei pronto..?" | critical |
 | `struct_ripetizione_circolare` | Opening and closing repeat the same concept | Jaccard similarity on keywords between first and last sentence > 0.4 | warning |
@@ -247,7 +247,7 @@ CREATE TABLE rules (
 |---|---|---|---|
 | `tone_no_prima_persona` | No first person usage | Frequency of "io/ho/mio/mi" < 1 per 200 chars | warning |
 | `tone_brochure` | Corporate brochure tone | Density of generic adjectives: "eccellente", "significativo", "efficace", "straordinario" | warning |
-| `tone_no_voce` | No personal voice or colloquial expressions | Absence of fragmented sentences, interjections, informal constructions | warning |
+| `tone_no_voce` | No personal voice or colloquial expressions | Heuristic: no sentences shorter than 5 words, no interjections ("guarda", "ecco", "beh", "insomma", "dai"), no sentences starting with "E " or "Ma " | warning |
 | `tone_best_practice` | Cites "best practice" instead of personal experience | Regex: "best practice", "secondo gli esperti", "le ricerche dimostrano" | critical |
 | `tone_motivazionale` | Generic motivational closing | Regex on last 2 lines: "il successo", "il futuro", "non arrenderti", "inizia oggi" | warning |
 
@@ -258,28 +258,41 @@ CREATE TABLE rules (
 | `spec_no_numeri` | No numbers or data in the text | Count digits and percentages — if 0, flag | critical |
 | `spec_claim_vago` | Vague claims without concrete data | Phrases with "diverse aziende", "molti clienti", "vari progetti" without numbers | warning |
 | `spec_no_timeline` | No specific time reference | Absence of dates, "settimana scorsa", month names | warning |
-| `spec_generico` | Content that "could be anyone's" | No proper nouns, company names, or specific tools in entire text | critical |
+| `spec_generico` | Content that "could be anyone's" | Count capitalized words (non sentence-initial, non-"I") + known tool/platform names (LinkedIn, Google, HubSpot, Salesforce, etc.) — if 0 matches, flag | critical |
 
 ### Category 5: CTA and Closing (2 rules) → axis: `standard_cta`
 
 | ID | Rule | Detection | Severity |
 |---|---|---|---|
 | `cta_generica` | Generic CTA ("Cosa ne pensi?", "Segui per altri contenuti") | Regex on last 3 lines | warning |
-| `cta_chiusura_ripetuta` | Closing reformulates the opening | Same logic as `struct_ripetizione_circolare` but only on last sentence | warning |
+| `cta_chiusura_ripetuta` | Closing reformulates the opening | Jaccard similarity between last sentence keywords and first sentence keywords > 0.4 | warning |
 
 ### Category 6: Redundancy (1 rule) → axis: `redundancy`
 
 | ID | Rule | Detection | Severity |
 |---|---|---|---|
-| `redund_paragrafo_circolare` | Paragraph opens and closes with same concept | Per paragraph: similarity between first and last sentence > threshold | warning |
+| `redund_paragrafo_circolare` | Paragraph opens and closes with same concept | Per paragraph: Jaccard keyword similarity between first and last sentence > 0.35 | warning |
 
 ### 5.1 Radar Score Calculation
 
-Each axis score (0-100): `min(100, (findings_count * severity_weight / max_expected) * 100)`
+Each axis score (0-100): `min(100, (sum_of_severity_weights / max_expected) * 100)`
+
+Where `sum_of_severity_weights` = sum of weights for each finding on that axis.
 
 Severity weights: `critical` = 1.5, `warning` = 1.0
 
-Overall score: weighted average of 6 axes (equal weights).
+**`max_expected` per axis:**
+
+| Axis | max_expected | Rationale |
+|---|---|---|
+| `stereotyped_phrases` | 6 | 8 rules but unlikely to hit all in 3000 chars |
+| `generic_tone` | 4 | 5 rules, some mutually exclusive |
+| `abstractness` | 4 | 4 rules |
+| `artificial_structure` | 4 | 5 rules but balanced items rare together |
+| `standard_cta` | 2 | 2 rules |
+| `redundancy` | 2 | 1 rule but can fire per-paragraph |
+
+Overall score: simple average of 6 axis scores.
 
 The score represents "how much the text looks AI-generated" — 0 is fully human, 100 is fully AI-patterned.
 
@@ -293,18 +306,34 @@ The score represents "how much the text looks AI-generated" — 0 is fully human
 ```json
 {
   "text": "Nel panorama digitale odierno...",
-  "findings": [{ "rule_id": "vocab_panorama", ... }]
+  "findings": [{ "rule_id": "vocab_panorama", ... }],
+  "radar_scores": { "stereotyped_phrases": 72, ... },
+  "overall_score": 55
 }
 ```
 
 **Processing:**
-1. Validate auth (Supabase session)
+1. Validate auth via Supabase session cookie
 2. Validate text length <= 3000 chars
-3. Call Anthropic Claude API with system prompt containing all Anti-AI Rules + findings context
-4. Save analysis to `analyses` table
+3. Call Anthropic Claude API (`claude-sonnet-4-20250514`, `max_tokens: 4096`, `temperature: 0.7`, no streaming — response returned as complete JSON)
+4. Save full analysis to `analyses` table (text, scores, findings, humanized_text)
 5. Return humanized text
 
-**Response:**
+**Timeout:** 30s for Claude API call. If exceeded, return 504.
+
+**Error responses:**
+
+| Status | Condition | Body |
+|---|---|---|
+| 400 | Text empty or > 3000 chars | `{ "error": "text_invalid", "message": "..." }` |
+| 401 | No valid session | `{ "error": "unauthorized" }` |
+| 429 | Anthropic rate limit | `{ "error": "rate_limited", "message": "Riprova tra qualche secondo." }` |
+| 500 | Anthropic API error | `{ "error": "ai_error", "message": "Errore nella generazione. Riprova." }` |
+| 504 | Anthropic timeout | `{ "error": "timeout", "message": "La richiesta ha impiegato troppo tempo." }` |
+
+No retry strategy on the server — the client shows the error message and offers a "Riprova" button.
+
+**Success response (200):**
 ```json
 {
   "humanized_text": "Da quando LinkedIn ha cambiato...",
@@ -314,11 +343,50 @@ The score represents "how much the text looks AI-generated" — 0 is fully human
 
 ### 6.2 `/api/analyses` (GET, authenticated)
 
-Returns paginated list of user's analyses for dashboard.
+**Query parameters:**
+- `page` (int, default: 1)
+- `limit` (int, default: 20, max: 50)
+
+**Response (200):**
+```json
+{
+  "analyses": [
+    {
+      "id": "uuid",
+      "original_text": "...",
+      "overall_score": 55,
+      "char_count": 1200,
+      "has_humanized": true,
+      "created_at": "2026-03-18T10:00:00Z"
+    }
+  ],
+  "total": 42,
+  "page": 1,
+  "limit": 20
+}
+```
 
 ### 6.3 `/api/analyses/[id]` (GET, authenticated)
 
-Returns a single analysis with full details.
+**Response (200):**
+```json
+{
+  "id": "uuid",
+  "original_text": "...",
+  "char_count": 1200,
+  "radar_scores": { ... },
+  "overall_score": 55,
+  "findings": [ ... ],
+  "humanized_text": "...",
+  "created_at": "2026-03-18T10:00:00Z"
+}
+```
+
+**Error: 404** if analysis not found or belongs to another user.
+
+### 6.4 "Rigenera proposta" Behavior
+
+Regeneration calls `/api/humanize` again with the same text and findings. It creates a new `analyses` row (separate entry in history). No limit on regenerations beyond normal API rate limits.
 
 ---
 
@@ -489,7 +557,49 @@ supabase/
 
 ---
 
-## 11. Environment Variables
+## 11. Auth Middleware Integration
+
+Supabase auth uses cookie-based sessions. A Next.js `middleware.ts` at the project root refreshes the session on every request and protects routes.
+
+**Protected routes:** `/dashboard`, `/api/humanize`, `/api/analyses`
+**Public routes:** `/`, `/analisi`, `/auth/*`, `/regole`, `/api` (health)
+
+The middleware uses `@supabase/ssr` to create a server client, calls `supabase.auth.getUser()`, and redirects unauthenticated users to `/auth/login` for protected routes. API routes return 401 instead of redirecting.
+
+---
+
+## 12. Dashboard Query Details
+
+- **Average humanity score:** Computed as `100 - AVG(overall_score)` across all user analyses (all time). Displayed as "Punteggio medio di umanita'".
+- **Recurring patterns:** Top 5 most violated `rule_id` values across all findings in user's analyses, with count.
+- **Analysis history:** Paginated list (most recent first), showing original text preview (first 100 chars), overall score, date, and whether humanized text exists.
+- **Score trend:** Line chart of `overall_score` over time (last 20 analyses). Uses Recharts `LineChart`.
+
+---
+
+## 13. Diff Strategy
+
+The humanized text comparison uses word-level diffing. Implementation: a simple word-by-word comparison function (no external library). Words present in original but not in humanized are marked red (removed); words in humanized but not in original are marked green (added). Shared words are unstyled.
+
+This is sufficient for LinkedIn post lengths (max 3000 chars). If precision becomes an issue, swap in `diff-match-patch` later.
+
+---
+
+## 14. Freemium localStorage Schema
+
+```json
+{
+  "veravoce_free_analyses": 1,
+  "veravoce_last_analysis": { "radar_scores": {...}, "findings": [...], "text": "..." }
+}
+```
+
+- Key `veravoce_free_analyses`: integer counter. Starts absent (treated as 0). Incremented after each analysis. If >= 1 and user is not authenticated, show registration gate.
+- Key `veravoce_last_analysis`: cached result of the free analysis so the user can see it after navigating away and returning.
+
+---
+
+## 15. Environment Variables
 
 ```
 # Supabase
@@ -505,7 +615,7 @@ ANTHROPIC_API_KEY=
 
 ---
 
-## 12. Out of Scope (MVP)
+## 16. Out of Scope (MVP)
 
 - Editor Coach AI assistant (future feature)
 - Adaptive memory across sessions (future)
