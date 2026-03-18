@@ -59,6 +59,7 @@ The radar score is always deterministic (Level 1 only) — it never depends on t
 /analisi             → Analysis workspace (free: 1 analysis, then gate)
 /auth/login          → Login
 /auth/register       → Registration
+/auth/callback       → OAuth callback (Supabase code exchange)
 /dashboard           → User dashboard (protected)
 /regole              → Anti-AI rules library (public)
 ```
@@ -123,12 +124,20 @@ Registration fields:
 
 Same visual style as homepage: centered wide card, soft borders, whitespace, reassuring copy.
 
+Password: use Supabase default minimum (6 characters). No additional complexity rules for MVP.
+
+#### OAuth Callback (`/auth/callback`)
+
+Server-side route handler that exchanges the OAuth `code` query parameter for a Supabase session using `supabase.auth.exchangeCodeForSession(code)`, then redirects to `/analisi`.
+
 #### Dashboard (`/dashboard`, protected)
 
 - Analysis history with score per analysis
 - Average "humanity" score
 - Recurring patterns (rules the user violates most often)
 - Quick resume of recent revisions
+
+**Empty states:** When the user has 0 analyses, show a centered illustration with "Non hai ancora analizzato nessun testo" and a CTA to `/analisi`. Score trend chart and recurring patterns are hidden until at least 2 analyses exist.
 
 #### Rules Library (`/regole`, public)
 
@@ -366,6 +375,8 @@ No retry strategy on the server — the client shows the error message and offer
 }
 ```
 
+**Errors:** 401 if unauthenticated.
+
 ### 6.3 `/api/analyses/[id]` (GET, authenticated)
 
 **Response (200):**
@@ -382,11 +393,15 @@ No retry strategy on the server — the client shows the error message and offer
 }
 ```
 
-**Error: 404** if analysis not found or belongs to another user.
+**Errors:** 401 if unauthenticated. 404 if analysis not found or belongs to another user.
 
 ### 6.4 "Rigenera proposta" Behavior
 
 Regeneration calls `/api/humanize` again with the same text and findings. It creates a new `analyses` row (separate entry in history). No limit on regenerations beyond normal API rate limits.
+
+### 6.5 Rate Limiting
+
+No app-level rate limiting for MVP. Cost exposure is managed by the Anthropic API key's own rate limits. If costs become a concern post-launch, add per-user limits (e.g., 20 rewrites/day) via a counter in the `profiles` table.
 
 ---
 
@@ -499,6 +514,7 @@ app/
   auth/
     login/page.tsx
     register/page.tsx
+    callback/route.ts        # OAuth code exchange
   dashboard/
     page.tsx                  # User dashboard (protected)
   regole/
