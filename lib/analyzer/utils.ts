@@ -5,6 +5,8 @@ const STOPWORDS_IT = new Set([
   "come", "anche", "dove", "quando", "questo", "quello",
   "sono", "è", "ha", "hanno", "essere", "avere", "del", "della",
   "dei", "delle", "al", "alla", "ai", "alle", "dal", "dalla",
+  "mio", "mia", "miei", "mie", "tuo", "tua", "suo", "sua",
+  "chi", "cui", "poi", "già", "più", "molto", "ogni", "tutto",
 ]);
 
 export function splitSentences(text: string): string[] {
@@ -39,7 +41,8 @@ export function jaccard(a: Set<string>, b: Set<string>): number {
 }
 
 export function countInText(text: string, pattern: RegExp): number {
-  return (text.match(pattern) ?? []).length;
+  const global = pattern.flags.includes("g") ? pattern : new RegExp(pattern.source, pattern.flags + "g");
+  return (text.match(global) ?? []).length;
 }
 
 export function getSentencesFromRange(text: string, startPct: number, endPct: number): string[] {
