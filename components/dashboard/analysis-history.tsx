@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { CheckIcon } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
 interface Analysis {
@@ -51,27 +50,28 @@ export function AnalysisHistory() {
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setError(null);
 
-    fetch(`/api/analyses?page=${page}&limit=${PAGE_SIZE}`)
-      .then((res) => {
+    async function fetchPage() {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await fetch(`/api/analyses?page=${page}&limit=${PAGE_SIZE}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json() as Promise<ApiResponse>;
-      })
-      .then((data) => {
+        const data = await (res.json() as Promise<ApiResponse>);
         if (!cancelled) {
           setAnalyses(data.analyses);
           setTotal(data.total);
           setLoading(false);
         }
-      })
-      .catch((err) => {
+      } catch (err) {
         if (!cancelled) {
           setError(err instanceof Error ? err.message : "Errore sconosciuto");
           setLoading(false);
         }
-      });
+      }
+    }
+
+    fetchPage();
 
     return () => {
       cancelled = true;

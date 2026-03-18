@@ -1,5 +1,7 @@
 "use client";
 
+export const dynamic = "force-dynamic";
+
 import { useEffect, useRef, useState } from "react";
 
 import { TextInput } from "@/components/analyzer/text-input";
@@ -236,7 +238,21 @@ export default function AnalisiPage() {
                     disabled={humanizing}
                   />
                   {humanizeError && (
-                    <p className="text-sm text-red-500">{humanizeError}</p>
+                    <div className="w-full mt-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 flex flex-col gap-2">
+                      <p className="text-sm text-red-600 font-medium">
+                        Errore durante la riscrittura
+                      </p>
+                      <p className="text-sm text-red-500">{humanizeError}</p>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="self-start rounded-full border-red-300 text-red-600 hover:bg-red-100"
+                        onClick={handleHumanize}
+                        disabled={humanizing}
+                      >
+                        Riprova
+                      </Button>
+                    </div>
                   )}
                 </>
               )}
