@@ -1,0 +1,515 @@
+# VeraVoce — Design Specification
+
+**Date:** 2026-03-18
+**Status:** Draft
+**Project:** anti-ai-humanizer
+
+---
+
+## 1. Overview
+
+VeraVoce is a web app that analyzes LinkedIn content for AI-generated writing patterns and produces a more human, authentic version. It targets LinkedIn creators, consultants, marketers, and personal branding professionals who use AI for drafts but want to maintain a personal voice.
+
+**Core value proposition:** Paste text up to 3000 characters, get a radar visualization of AI signals, specific rule-by-rule feedback, and an AI-powered rewrite that sounds human.
+
+**Emotional thesis:** Calm competence. The app feels like a premium editor for LinkedIn professionals — not an aggressive AI detector.
+
+---
+
+## 2. Architecture
+
+### 2.1 Tech Stack
+
+| Layer | Technology |
+|---|---|
+| Framework | Next.js 16 (App Router, React 19) |
+| Styling | Tailwind CSS v4 + shadcn/ui (base-nova) |
+| Charts | Recharts (radar chart) |
+| Auth + Database | Supabase (Auth + Postgres) |
+| AI Rewriting | Anthropic Claude API (direct, `@anthropic-ai/sdk`) |
+| Deployment | Vercel |
+
+### 2.2 Two-Level Engine
+
+**Level 1 — Analyzer (deterministic, client-side)**
+
+Runs in the browser with zero latency. Takes the input text and passes it through 25 rules organized in 6 categories. Outputs an array of `findings` — each finding contains the violated rule ID, text position (start/end index), severity (warning/critical), explanation, and a static suggestion.
+
+Also computes a radar score per axis (0-100) and an aggregated overall score.
+
+**Level 2 — Humanizer (AI, server-side)**
+
+A Next.js API Route (`/api/humanize`) calls the Anthropic Claude API with:
+- System prompt containing all Anti-AI Rules (banned vocabulary, structural patterns, authenticity principles)
+- The original text + Level 1 findings as context
+- Instructions to rewrite preserving meaning while eliminating AI signals
+
+Returns: humanized text.
+
+The radar score is always deterministic (Level 1 only) — it never depends on the AI call.
+
+---
+
+## 3. Pages and User Flow
+
+### 3.1 Route Map
+
+```
+/                    → Homepage (hero + CTA)
+/analisi             → Analysis workspace (free: 1 analysis, then gate)
+/auth/login          → Login
+/auth/register       → Registration
+/dashboard           → User dashboard (protected)
+/regole              → Anti-AI rules library (public)
+```
+
+### 3.2 Primary User Flow
+
+```
+Homepage → CTA "Analizza il mio testo"
+  → /analisi (textarea + 3000 char counter)
+  → User pastes text → clicks "Analizza"
+  → Level 1 analyzer runs client-side (instant)
+  → Shows: radar + findings + text highlights
+  → For AI rewrite → auth check
+     → Not logged in: show gate "Registrati per la versione umanizzata"
+     → Logged in: call Claude API → show humanized text + diff
+```
+
+### 3.3 Freemium Gating
+
+- **First visit:** 1 free analysis (radar + findings) without registration. Result saved in localStorage.
+- **AI rewrite:** Always requires auth.
+- **Subsequent analyses:** Require registration.
+- **Free analysis counter:** localStorage-based (sufficient for MVP, not anti-abuse).
+
+### 3.4 Page Specifications
+
+#### Homepage (`/`)
+
+Two-column hero layout:
+- **Left:** pill badge ("25 regole Anti-AI"), oversized headline with one keyword in brand blue, subtitle, two CTAs (primary: "Analizza il mio testo", secondary: "Come funziona"), benefit row below CTAs
+- **Right:** radar preview card with demo data and synthetic insight
+
+Design: `#F3F4F9` background, `#FFFFFF` cards, `#326FF5` brand blue, oversized headline (72-88px desktop), generous whitespace.
+
+#### Analysis Workspace (`/analisi`)
+
+**Desktop layout:** Two columns
+- Left: original text with inline highlights (colored underlines per severity)
+- Right: radar chart + explanation list + suggestions
+
+**Mobile layout:** Stacked — textarea, radar, rules list, rewrite
+
+Each highlight in the text opens a tooltip/panel showing:
+- Which Anti-AI rule was triggered
+- Plain explanation
+- Suggested modification
+
+**Humanized version section (post-auth):**
+- Original text
+- Revised text
+- Highlighted differences
+- Buttons: "Copia testo finale", "Rigenera proposta", "Vedi regole applicate"
+
+#### Auth Pages (`/auth/login`, `/auth/register`)
+
+Registration fields:
+- Full name (required)
+- Email (required)
+- LinkedIn profile URL (optional)
+- Password (required)
+- Google OAuth button as alternative
+
+Same visual style as homepage: centered wide card, soft borders, whitespace, reassuring copy.
+
+#### Dashboard (`/dashboard`, protected)
+
+- Analysis history with score per analysis
+- Average "humanity" score
+- Recurring patterns (rules the user violates most often)
+- Quick resume of recent revisions
+
+#### Rules Library (`/regole`, public)
+
+- 25 cards, one per rule
+- Each card: rule name, explanation, before/after example
+- Editorial, didactic, simple tone
+- Public page (SEO-friendly for organic traffic)
+
+---
+
+## 4. Data Model (Supabase)
+
+### 4.1 Tables
+
+```sql
+-- User profiles (extends Supabase Auth)
+CREATE TABLE profiles (
+  id          UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  full_name   TEXT NOT NULL,
+  linkedin_url TEXT,
+  created_at  TIMESTAMPTZ DEFAULT now()
+);
+
+-- Saved analyses
+CREATE TABLE analyses (
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id         UUID REFERENCES profiles(id) ON DELETE CASCADE,
+  original_text   TEXT NOT NULL,
+  char_count      INT NOT NULL,
+  radar_scores    JSONB NOT NULL,
+  overall_score   INT NOT NULL,
+  findings        JSONB NOT NULL,
+  humanized_text  TEXT,
+  created_at      TIMESTAMPTZ DEFAULT now()
+);
+
+-- Anti-AI rules (seeded at deploy)
+CREATE TABLE rules (
+  id          TEXT PRIMARY KEY,
+  category    TEXT NOT NULL,
+  name        TEXT NOT NULL,
+  description TEXT NOT NULL,
+  example_bad TEXT NOT NULL,
+  example_good TEXT NOT NULL,
+  severity    TEXT NOT NULL CHECK (severity IN ('warning', 'critical')),
+  radar_axis  TEXT NOT NULL,
+  sort_order  INT NOT NULL
+);
+```
+
+### 4.2 JSONB Schemas
+
+**`radar_scores`:**
+```json
+{
+  "stereotyped_phrases": 72,
+  "generic_tone": 45,
+  "abstractness": 60,
+  "artificial_structure": 30,
+  "standard_cta": 85,
+  "redundancy": 20
+}
+```
+
+**`findings`:**
+```json
+[
+  {
+    "rule_id": "vocab_panorama",
+    "start_index": 0,
+    "end_index": 25,
+    "matched_text": "Nel panorama digitale odierno",
+    "severity": "critical",
+    "explanation": "Questa apertura e' il segnale AI piu' riconoscibile.",
+    "suggestion": "Sostituisci con un dato specifico o un riferimento temporale concreto."
+  }
+]
+```
+
+### 4.3 Row Level Security
+
+- `profiles`: Users can only read/update their own row.
+- `analyses`: Users can only read/insert/delete their own rows.
+- `rules`: Public read access for all.
+
+---
+
+## 5. The 25 Anti-AI Rules
+
+### Category 1: Banned Vocabulary (8 rules) → axis: `stereotyped_phrases`
+
+| ID | Rule | Detection | Severity |
+|---|---|---|---|
+| `vocab_panorama` | "Nel panorama [anything]" | Regex: `/nel panorama\b/i` | critical |
+| `vocab_sfruttare` | Sfruttare/Massimizzare/Ottimizzare without context | Word match + no specific data in same sentence | warning |
+| `vocab_fondamentale` | Fondamentale/Essenziale/Cruciale without explanation | Word match + no "perche'" in sentence | warning |
+| `vocab_frontiere` | "Esplorare nuove frontiere" | Exact regex | critical |
+| `vocab_mondo_evoluzione` | "In un mondo in continua evoluzione" | Exact regex | critical |
+| `vocab_innovativo` | Innovativo/Rivoluzionario/Disruptive without evidence | Word match + no numbers/data | warning |
+| `vocab_implementare` | Potenziare/Implementare/Integrare without specifics | Word match + no "come" | warning |
+| `vocab_filler` | "E' importante sottolineare" / "Vale la pena notare" / "Nel contesto attuale" | Multiple regex | critical |
+
+### Category 2: Structural Patterns (5 rules) → axis: `artificial_structure`
+
+| ID | Rule | Detection | Severity |
+|---|---|---|---|
+| `struct_liste_simmetriche` | Lists with 5+ items of similar length | Count bullet points + stddev of item length < threshold | warning |
+| `struct_voce_passiva` | Systematic passive voice | Regex: "sono stati/e", "e' stato/a", "vengono" + past participle patterns | warning |
+| `struct_hook_banale` | Banal hook with generic rhetorical question | Regex on first 2 lines: "Vuoi..?", "Ti sei mai chiesto..?", "Sei pronto..?" | critical |
+| `struct_ripetizione_circolare` | Opening and closing repeat the same concept | Jaccard similarity on keywords between first and last sentence > 0.4 | warning |
+| `struct_cta_multiple` | More than 1 CTA per post | Count CTA patterns in last 20% of text: "segui", "commenta", "scrivi", "scarica", "attiva" | critical |
+
+### Category 3: Tone and Authenticity (5 rules) → axis: `generic_tone`
+
+| ID | Rule | Detection | Severity |
+|---|---|---|---|
+| `tone_no_prima_persona` | No first person usage | Frequency of "io/ho/mio/mi" < 1 per 200 chars | warning |
+| `tone_brochure` | Corporate brochure tone | Density of generic adjectives: "eccellente", "significativo", "efficace", "straordinario" | warning |
+| `tone_no_voce` | No personal voice or colloquial expressions | Absence of fragmented sentences, interjections, informal constructions | warning |
+| `tone_best_practice` | Cites "best practice" instead of personal experience | Regex: "best practice", "secondo gli esperti", "le ricerche dimostrano" | critical |
+| `tone_motivazionale` | Generic motivational closing | Regex on last 2 lines: "il successo", "il futuro", "non arrenderti", "inizia oggi" | warning |
+
+### Category 4: Specificity (4 rules) → axis: `abstractness`
+
+| ID | Rule | Detection | Severity |
+|---|---|---|---|
+| `spec_no_numeri` | No numbers or data in the text | Count digits and percentages — if 0, flag | critical |
+| `spec_claim_vago` | Vague claims without concrete data | Phrases with "diverse aziende", "molti clienti", "vari progetti" without numbers | warning |
+| `spec_no_timeline` | No specific time reference | Absence of dates, "settimana scorsa", month names | warning |
+| `spec_generico` | Content that "could be anyone's" | No proper nouns, company names, or specific tools in entire text | critical |
+
+### Category 5: CTA and Closing (2 rules) → axis: `standard_cta`
+
+| ID | Rule | Detection | Severity |
+|---|---|---|---|
+| `cta_generica` | Generic CTA ("Cosa ne pensi?", "Segui per altri contenuti") | Regex on last 3 lines | warning |
+| `cta_chiusura_ripetuta` | Closing reformulates the opening | Same logic as `struct_ripetizione_circolare` but only on last sentence | warning |
+
+### Category 6: Redundancy (1 rule) → axis: `redundancy`
+
+| ID | Rule | Detection | Severity |
+|---|---|---|---|
+| `redund_paragrafo_circolare` | Paragraph opens and closes with same concept | Per paragraph: similarity between first and last sentence > threshold | warning |
+
+### 5.1 Radar Score Calculation
+
+Each axis score (0-100): `min(100, (findings_count * severity_weight / max_expected) * 100)`
+
+Severity weights: `critical` = 1.5, `warning` = 1.0
+
+Overall score: weighted average of 6 axes (equal weights).
+
+The score represents "how much the text looks AI-generated" — 0 is fully human, 100 is fully AI-patterned.
+
+---
+
+## 6. API Routes
+
+### 6.1 `/api/humanize` (POST, authenticated)
+
+**Request:**
+```json
+{
+  "text": "Nel panorama digitale odierno...",
+  "findings": [{ "rule_id": "vocab_panorama", ... }]
+}
+```
+
+**Processing:**
+1. Validate auth (Supabase session)
+2. Validate text length <= 3000 chars
+3. Call Anthropic Claude API with system prompt containing all Anti-AI Rules + findings context
+4. Save analysis to `analyses` table
+5. Return humanized text
+
+**Response:**
+```json
+{
+  "humanized_text": "Da quando LinkedIn ha cambiato...",
+  "analysis_id": "uuid"
+}
+```
+
+### 6.2 `/api/analyses` (GET, authenticated)
+
+Returns paginated list of user's analyses for dashboard.
+
+### 6.3 `/api/analyses/[id]` (GET, authenticated)
+
+Returns a single analysis with full details.
+
+---
+
+## 7. Claude System Prompt (for Humanizer)
+
+```
+Sei un editor esperto di contenuti LinkedIn. Il tuo compito e' riscrivere il testo
+dell'utente eliminando ogni segnale di scrittura AI, seguendo rigorosamente
+queste regole Anti-AI:
+
+VOCABOLARIO VIETATO:
+- Mai usare: "nel panorama", "sfruttare", "massimizzare", "ottimizzare",
+  "fondamentale", "essenziale", "cruciale", "esplorare nuove frontiere",
+  "in un mondo in continua evoluzione", "innovativo", "rivoluzionario",
+  "disruptive", "potenziare", "implementare", "integrare",
+  "e' importante sottolineare", "vale la pena notare", "nel contesto attuale",
+  "strategia innovativa", "approccio olistico"
+
+REGOLE STRUTTURALI:
+- Niente liste simmetriche da 5 punti. Liste asimmetriche con dettagli specifici.
+- Voce attiva, prima persona. Mai voce passiva sistematica.
+- Hook specifico con numero/dato/tensione narrativa. Mai domande retoriche generiche.
+- Mai ripetere il concetto iniziale alla fine.
+- Una sola CTA per post.
+
+PRINCIPI:
+- Test del caffe': ogni frase deve suonare come qualcosa che diresti a un collega.
+- Specificita' ossessiva: numeri, nomi, date, tool, aziende concrete.
+- Esperienza > Teoria: racconta cosa hai fatto, non le best practice.
+- Imperfezioni strategiche: frasi brevi, frammentate. Funzionano.
+- Linguaggio dell'autore: modi di dire, voce personale, non neutro.
+
+L'utente ha incollato un testo con questi problemi specifici rilevati dall'analisi:
+{findings_summary}
+
+Riscrivi il testo mantenendo il senso originale ma eliminando tutti i segnali AI.
+Non aggiungere contenuto inventato. Non aggiungere dati che non esistono nel testo.
+Dove mancano dati specifici, lascia placeholder come [inserisci dato] o [nome azienda].
+Tono: professionale, accessibile, diretto. Mai da brochure.
+```
+
+---
+
+## 8. Design System
+
+### 8.1 Colors
+
+| Token | Value | Usage |
+|---|---|---|
+| Background | `#F3F4F9` | Page background |
+| Surface | `#FFFFFF` | Cards, inputs |
+| Primary text | `#0D1427` | Headings, body |
+| Secondary text | `#64748B` | Descriptions, meta |
+| Brand blue | `#326FF5` | CTAs, highlights, accented words |
+| Blue hover | `#275FE0` | Button hover state |
+| Soft border | `#E5EAF3` | Card borders |
+| Soft badge bg | `#F8FAFF` | Badge backgrounds |
+| Positive | `#0F766E` | Good scores, human signals |
+| Warning | `#B45309` | Warning severity findings |
+| Critical | `#DC2626` | Critical severity findings |
+
+### 8.2 Typography
+
+- Font: Geist Sans (already configured in the project)
+- H1: 72-88px, bold, compact line-height, keyword in brand blue
+- H2: 36-44px
+- H3: 24-30px
+- Body: 18px, generous line-height
+- Small: 14-16px
+- Geist Mono for code/scores/IDs
+
+### 8.3 Components
+
+- **Cards:** border-radius 24-28px, very light border (`#E5EAF3`), near-imperceptible shadow
+- **CTA Primary:** solid blue, white text, pill shape, arrow icon right
+- **CTA Secondary:** outline blue, white background, same height as primary
+- **Badges:** very light background, soft border, small icon, blue-gray text
+- **Inputs/Textarea:** white background, generous radius, subtle border, blue focus ring
+- **Radar Chart:** white card, title top-left, chart centered, insight box below
+- **Text Highlights:** colored underline (warning: amber, critical: red), clickable
+
+### 8.4 Motion
+
+- Subtle hover on buttons (200ms ease-in-out)
+- Fade-in + slide-up on cards (250ms)
+- Soft radar chart animation on load
+- No futuristic effects, glow, or neon
+
+---
+
+## 9. Microcopy Guidelines
+
+Tone: competent, clear, reassuring. Never accusatory toward the user's text.
+
+Examples:
+- "Abbiamo trovato alcuni punti che suonano un po' standardizzati."
+- "Questo passaggio puo' diventare piu' umano con un dettaglio concreto."
+- "La riscrittura mantiene il senso, ma migliora ritmo e credibilita'."
+
+---
+
+## 10. Project Structure
+
+```
+app/
+  layout.tsx                  # Root layout (Geist font, Supabase provider)
+  page.tsx                    # Homepage
+  analisi/
+    page.tsx                  # Analysis workspace
+  auth/
+    login/page.tsx
+    register/page.tsx
+  dashboard/
+    page.tsx                  # User dashboard (protected)
+  regole/
+    page.tsx                  # Rules library
+  api/
+    humanize/route.ts         # POST - Claude rewrite
+    analyses/route.ts         # GET - list analyses
+    analyses/[id]/route.ts    # GET - single analysis
+
+components/
+  ui/                         # shadcn components (existing)
+  analyzer/
+    text-input.tsx            # Textarea with char counter
+    text-highlights.tsx       # Text with inline highlights
+    finding-tooltip.tsx       # Tooltip for each finding
+  radar/
+    radar-chart.tsx           # Recharts radar visualization
+    radar-card.tsx            # Card wrapper with score + insight
+  humanizer/
+    diff-view.tsx             # Side-by-side original vs humanized
+    humanize-button.tsx       # CTA that triggers AI rewrite
+  rules/
+    rule-card.tsx             # Single rule card for library
+    rules-grid.tsx            # Grid of rule cards
+  dashboard/
+    analysis-history.tsx      # List of past analyses
+    score-trend.tsx           # Average score over time
+    recurring-patterns.tsx    # Most violated rules
+  auth/
+    auth-form.tsx             # Login/register form
+    auth-gate.tsx             # Freemium gate component
+  layout/
+    navbar.tsx                # Floating navbar
+    footer.tsx
+
+lib/
+  utils.ts                    # Existing cn() utility
+  supabase/
+    client.ts                 # Browser Supabase client
+    server.ts                 # Server Supabase client
+    middleware.ts              # Auth middleware
+  analyzer/
+    engine.ts                 # Main analyzer orchestrator
+    rules.ts                  # 25 rules definitions with detection functions
+    scoring.ts                # Radar score calculation
+    types.ts                  # Finding, Rule, RadarScores types
+  humanizer/
+    prompt.ts                 # Claude system prompt builder
+    client.ts                 # Anthropic API client wrapper
+
+supabase/
+  migrations/
+    001_initial.sql           # Tables + RLS
+  seed.sql                    # 25 rules seed data
+```
+
+---
+
+## 11. Environment Variables
+
+```
+# Supabase
+NEXT_PUBLIC_SUPABASE_URL=
+NEXT_PUBLIC_SUPABASE_ANON_KEY=
+SUPABASE_SERVICE_ROLE_KEY=
+
+# Anthropic
+ANTHROPIC_API_KEY=
+
+# Optional: Google OAuth (configured in Supabase dashboard)
+```
+
+---
+
+## 12. Out of Scope (MVP)
+
+- Editor Coach AI assistant (future feature)
+- Adaptive memory across sessions (future)
+- Team/agency features
+- Payment/subscription management
+- Multiple language support (Italian only for MVP)
+- Anti-abuse measures beyond localStorage counter
