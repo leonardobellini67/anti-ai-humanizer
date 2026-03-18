@@ -70,6 +70,18 @@ function getLastNLines(text: string, n: number): string {
   return lines.slice(-n).join("\n");
 }
 
+function offsetFindings(findings: Finding[], offset: number): Finding[] {
+  return findings.map((f) => ({
+    ...f,
+    start_index: f.start_index + offset,
+    end_index: f.end_index + offset,
+  }));
+}
+
+function findSentenceStart(text: string, sentence: string, cursor: number): number {
+  return text.indexOf(sentence, cursor);
+}
+
 // ---------------------------------------------------------------------------
 // Category 1: Banned Vocabulary (8 rules) → stereotyped_phrases
 // ---------------------------------------------------------------------------
@@ -107,12 +119,15 @@ const vocab_sfruttare: Rule = {
     const findings: Finding[] = [];
     const sentences = splitSentences(text);
     const pattern = /\b(sfruttare|sfruttato|sfruttando|massimizzare|massimizzato|ottimizzare|ottimizzato)\b/gi;
+    let cursor = 0;
     for (const sentence of sentences) {
+      const sentenceStart = findSentenceStart(text, sentence, cursor);
+      if (sentenceStart >= 0) cursor = sentenceStart + sentence.length;
       if (sentenceHasData(sentence)) continue;
       let m: RegExpExecArray | null;
       const p = new RegExp(pattern.source, "gi");
       while ((m = p.exec(sentence)) !== null) {
-        const idx = text.indexOf(sentence) + m.index;
+        const idx = (sentenceStart >= 0 ? sentenceStart : 0) + m.index;
         findings.push(
           makeFinding(
             "vocab_sfruttare",
@@ -143,12 +158,15 @@ const vocab_fondamentale: Rule = {
     const findings: Finding[] = [];
     const sentences = splitSentences(text);
     const pattern = /\b(fondamentale|essenziale|cruciale)\b/gi;
+    let cursor = 0;
     for (const sentence of sentences) {
+      const sentenceStart = findSentenceStart(text, sentence, cursor);
+      if (sentenceStart >= 0) cursor = sentenceStart + sentence.length;
       if (/perch[eé]/i.test(sentence)) continue;
       let m: RegExpExecArray | null;
       const p = new RegExp(pattern.source, "gi");
       while ((m = p.exec(sentence)) !== null) {
-        const idx = text.indexOf(sentence) + m.index;
+        const idx = (sentenceStart >= 0 ? sentenceStart : 0) + m.index;
         findings.push(
           makeFinding(
             "vocab_fondamentale",
@@ -219,12 +237,15 @@ const vocab_innovativo: Rule = {
     const findings: Finding[] = [];
     const sentences = splitSentences(text);
     const pattern = /\b(innovativ[aoie]|rivoluzionari[aoie]|disruptive)\b/gi;
+    let cursor = 0;
     for (const sentence of sentences) {
+      const sentenceStart = findSentenceStart(text, sentence, cursor);
+      if (sentenceStart >= 0) cursor = sentenceStart + sentence.length;
       if (sentenceHasData(sentence)) continue;
       let m: RegExpExecArray | null;
       const p = new RegExp(pattern.source, "gi");
       while ((m = p.exec(sentence)) !== null) {
-        const idx = text.indexOf(sentence) + m.index;
+        const idx = (sentenceStart >= 0 ? sentenceStart : 0) + m.index;
         findings.push(
           makeFinding(
             "vocab_innovativo",
@@ -255,12 +276,15 @@ const vocab_implementare: Rule = {
     const findings: Finding[] = [];
     const sentences = splitSentences(text);
     const pattern = /\b(potenziare|potenziato|implementare|implementato|integrare|integrato)\b/gi;
+    let cursor = 0;
     for (const sentence of sentences) {
+      const sentenceStart = findSentenceStart(text, sentence, cursor);
+      if (sentenceStart >= 0) cursor = sentenceStart + sentence.length;
       if (/\bcome\b/i.test(sentence)) continue;
       let m: RegExpExecArray | null;
       const p = new RegExp(pattern.source, "gi");
       while ((m = p.exec(sentence)) !== null) {
-        const idx = text.indexOf(sentence) + m.index;
+        const idx = (sentenceStart >= 0 ? sentenceStart : 0) + m.index;
         findings.push(
           makeFinding(
             "vocab_implementare",
@@ -515,7 +539,7 @@ const tone_brochure: Rule = {
   severity: "warning",
   radar_axis: "generic_tone",
   detect: (text) => {
-    const pattern = /\b(eccellente|significativ[aoie]|efficac[ei]|straordinari[aoie]|notevol[ei]|dinamic[aoie])\b/gi;
+    const pattern = /\b(eccellente|significativ[aoie]|efficac[ei]|straordinari[oaie]?|notevol[ei]|dinamic[aoie])\b/gi;
     const count = countInText(text, pattern);
     if (count >= 3) {
       const findings = regexFindings(
@@ -600,18 +624,18 @@ const tone_motivazionale: Rule = {
   radar_axis: "generic_tone",
   detect: (text) => {
     const lastLines = getLastNLines(text, 2);
-    return regexFindings(
-      "tone_motivazionale",
-      "warning",
-      text,
-      new RegExp("(?:il successo|il futuro|non arrenderti|inizia oggi)", "gi"),
-      "Chiusura motivazionale generica — tipico pattern AI.",
-      "Chiudi con un dato, un invito specifico o un aneddoto personale."
-    ).filter((f) => {
-      // Only flag if the match is in the last 2 lines
-      const matchText = f.matched_text.toLowerCase();
-      return lastLines.toLowerCase().includes(matchText);
-    });
+    const offset = text.lastIndexOf(lastLines);
+    return offsetFindings(
+      regexFindings(
+        "tone_motivazionale",
+        "warning",
+        lastLines,
+        new RegExp("(?:il successo|il futuro|non arrenderti|inizia oggi)", "gi"),
+        "Chiusura motivazionale generica — tipico pattern AI.",
+        "Chiudi con un dato, un invito specifico o un aneddoto personale."
+      ),
+      offset >= 0 ? offset : 0
+    );
   },
 };
 
@@ -657,12 +681,15 @@ const spec_claim_vago: Rule = {
     const findings: Finding[] = [];
     const sentences = splitSentences(text);
     const pattern = /\b(diverse aziende|molti clienti|vari progetti|numerosi|tantissimi)\b/gi;
+    let cursor = 0;
     for (const sentence of sentences) {
+      const sentenceStart = findSentenceStart(text, sentence, cursor);
+      if (sentenceStart >= 0) cursor = sentenceStart + sentence.length;
       if (sentenceHasData(sentence)) continue;
       let m: RegExpExecArray | null;
       const p = new RegExp(pattern.source, "gi");
       while ((m = p.exec(sentence)) !== null) {
-        const idx = text.indexOf(sentence) + m.index;
+        const idx = (sentenceStart >= 0 ? sentenceStart : 0) + m.index;
         findings.push(
           makeFinding(
             "spec_claim_vago",
@@ -762,13 +789,17 @@ const cta_generica: Rule = {
   radar_axis: "standard_cta",
   detect: (text) => {
     const lastLines = getLastNLines(text, 3);
-    return regexFindings(
-      "cta_generica",
-      "warning",
-      lastLines,
-      /\b(cosa ne pensi\??|segui per altri contenuti|condividi se sei d'accordo)\b/gi,
-      "CTA generica — non dà un motivo specifico per agire.",
-      "Offri qualcosa di concreto: una risorsa, un template, una checklist."
+    const offset = text.lastIndexOf(lastLines);
+    return offsetFindings(
+      regexFindings(
+        "cta_generica",
+        "warning",
+        lastLines,
+        /\b(cosa ne pensi\??|segui per altri contenuti|condividi se sei d'accordo)\b/gi,
+        "CTA generica — non dà un motivo specifico per agire.",
+        "Offri qualcosa di concreto: una risorsa, un template, una checklist."
+      ),
+      offset >= 0 ? offset : 0
     );
   },
 };
