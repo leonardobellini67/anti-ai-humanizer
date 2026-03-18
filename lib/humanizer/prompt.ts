@@ -34,22 +34,19 @@ Non aggiungere contenuto inventato. Non aggiungere dati che non esistono nel tes
 Dove mancano dati specifici, lascia placeholder come [inserisci dato] o [nome azienda].
 Tono: professionale, accessibile, diretto. Mai da brochure.`;
 
-export function buildSystemPrompt(): string {
-  return SYSTEM_PROMPT_TEMPLATE;
+export function buildSystemPrompt(findings?: Finding[]): string {
+  const findingsSummary = findings?.length
+    ? findings
+        .map(
+          (f) =>
+            `- [${f.rule_id}] Testo: "${f.matched_text}" → Suggerimento: ${f.suggestion}`
+        )
+        .join("\n")
+    : "Nessun problema rilevato.";
+
+  return SYSTEM_PROMPT_TEMPLATE.replace("{findings_summary}", findingsSummary);
 }
 
 export function buildUserMessage(text: string, findings: Finding[]): string {
-  const findingsSummary = findings
-    .map(
-      (f) =>
-        `- [${f.rule_id}] Testo: "${f.matched_text}" → Suggerimento: ${f.suggestion}`
-    )
-    .join("\n");
-
-  const systemPromptWithFindings = SYSTEM_PROMPT_TEMPLATE.replace(
-    "{findings_summary}",
-    findingsSummary || "Nessun problema rilevato."
-  );
-
-  return `${systemPromptWithFindings}\n\nTESTO ORIGINALE:\n${text}`;
+  return `TESTO ORIGINALE:\n${text}`;
 }

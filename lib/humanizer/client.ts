@@ -9,7 +9,7 @@ export async function humanizeText(text: string, findings: Finding[]): Promise<s
     model: "claude-sonnet-4-20250514",
     max_tokens: 4096,
     temperature: 0.7,
-    system: buildSystemPrompt(),
+    system: buildSystemPrompt(findings),
     messages: [{ role: "user", content: buildUserMessage(text, findings) }],
   });
 
