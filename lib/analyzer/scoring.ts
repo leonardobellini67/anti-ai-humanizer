@@ -12,14 +12,12 @@ const MAX_EXPECTED: Record<RadarAxis, number> = {
 
 const SEVERITY_WEIGHT = { critical: 1.5, warning: 1.0 } as const;
 
-const AXES: RadarAxis[] = [
-  "stereotyped_phrases", "generic_tone", "abstractness",
-  "artificial_structure", "standard_cta", "redundancy",
-];
+const AXES = Object.keys(MAX_EXPECTED) as RadarAxis[];
+
+const RULE_AXIS_MAP = new Map(rules.map((r) => [r.id, r.radar_axis]));
 
 function ruleAxis(ruleId: string): RadarAxis {
-  const rule = rules.find((r) => r.id === ruleId);
-  return rule?.radar_axis ?? "stereotyped_phrases";
+  return RULE_AXIS_MAP.get(ruleId) ?? "stereotyped_phrases";
 }
 
 export function computeRadarScores(findings: Finding[]): RadarScores {

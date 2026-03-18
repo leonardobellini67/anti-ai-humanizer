@@ -576,7 +576,7 @@ const tone_no_voce: Rule = {
     // Check for sentences starting with "E " or "Ma "
     const hasInformalStart = sentences.some((s) => /^(E |Ma )/i.test(s.trim()));
     // Check for first-person voice (sentences starting with "Ho", "Io", "Mi", "Mi sono", etc.)
-    const hasFirstPerson = sentences.some((s) => /^(Ho |Io |Mi |Ho\s|Sono\s)/i.test(s.trim()));
+    const hasFirstPerson = sentences.some((s) => /^(Ho\s|Io\s|Mi\s|Sono\s)/i.test(s.trim()));
 
     if (!hasShort && !hasInterjections && !hasInformalStart && !hasFirstPerson) {
       return [
@@ -587,7 +587,7 @@ const tone_no_voce: Rule = {
           text.slice(0, 50),
           0,
           "Il testo manca di voce personale — nessuna espressione colloquiale o frase breve.",
-          "Aggiungi frasi brevi, intereiezioni ('guarda', 'ecco') o inizi informali ('E ', 'Ma ')."
+          "Aggiungi frasi brevi, interiezioni ('guarda', 'ecco') o inizi informali ('E ', 'Ma ')."
         ),
       ];
     }
