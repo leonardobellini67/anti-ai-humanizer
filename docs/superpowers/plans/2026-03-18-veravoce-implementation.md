@@ -77,6 +77,8 @@ __tests__/analyzer/engine.test.ts        (create)
 __tests__/analyzer/scoring.test.ts       (create)
 __tests__/analyzer/utils.test.ts         (create)
 __tests__/humanizer/prompt.test.ts       (create)
+__tests__/api/humanize.test.ts           (create)
+__tests__/api/analyses.test.ts           (create)
 ```
 
 ---
@@ -241,6 +243,11 @@ describe("splitSentences", () => {
   it("returns empty array for empty string", () => {
     expect(splitSentences("")).toEqual([]);
   });
+
+  it("captures trailing text without terminal punctuation", () => {
+    const result = splitSentences("Prima frase. Seconda frase");
+    expect(result).toEqual(["Prima frase.", "Seconda frase"]);
+  });
 });
 
 describe("jaccard", () => {
@@ -313,7 +320,12 @@ const STOPWORDS_IT = new Set([
 
 export function splitSentences(text: string): string[] {
   if (!text.trim()) return [];
-  return text.match(/[^.!?]+[.!?]+/g)?.map((s) => s.trim()).filter(Boolean) ?? [];
+  const withPunctuation = text.match(/[^.!?]+[.!?]+/g)?.map((s) => s.trim()) ?? [];
+  // Handle trailing text without terminal punctuation
+  const consumed = withPunctuation.join("").length;
+  const remainder = text.slice(consumed).trim();
+  if (remainder) withPunctuation.push(remainder);
+  return withPunctuation.filter(Boolean);
 }
 
 export function splitParagraphs(text: string): string[] {
@@ -555,8 +567,9 @@ describe("computeRadarScores", () => {
   });
 
   it("caps at 100", () => {
-    const findings: Finding[] = Array(10).fill(null).map((_, i) => ({
-      rule_id: `vocab_${i}`, start_index: 0, end_index: 10, matched_text: "test", severity: "critical" as const, explanation: "", suggestion: "",
+    // Use the real rule ID vocab_panorama (axis: stereotyped_phrases) repeated many times
+    const findings: Finding[] = Array(10).fill(null).map(() => ({
+      rule_id: "vocab_panorama", start_index: 0, end_index: 10, matched_text: "test", severity: "critical" as const, explanation: "", suggestion: "",
     }));
     const scores = computeRadarScores(findings);
     expect(scores.stereotyped_phrases).toBe(100);
@@ -873,11 +886,38 @@ GET handler that:
 2. Queries single analysis by ID where `user_id` matches
 3. Returns full analysis object or 404
 
-- [ ] **Step 4: Commit**
+- [ ] **Step 4: Write tests for API routes at `__tests__/api/humanize.test.ts` and `__tests__/api/analyses.test.ts`**
+
+Test the `/api/humanize` route:
+- Returns 400 for missing `text` field
+- Returns 400 for text > 3000 chars
+- Returns 400 for missing `findings` array
+- Returns 200 with `humanized_text` and `analysis_id` for valid input (mock the Claude client)
+- Returns 504 when Claude times out (mock timeout)
+
+Test the `/api/analyses` route:
+- Returns 401 when not authenticated (mock no session)
+- Returns paginated list with correct shape
+- Defaults to `page=1, limit=20`
+- Returns 200 with empty array when user has no analyses
+
+Test the `/api/analyses/[id]` route:
+- Returns 404 for non-existent analysis ID
+- Returns 401 when not authenticated
+
+- [ ] **Step 5: Run API tests**
 
 ```bash
-git add app/api/
-git commit -m "feat: API routes — humanize, analyses list, analyses detail"
+npx jest __tests__/api/
+```
+
+Expected: ALL PASS.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add app/api/ __tests__/api/
+git commit -m "feat: API routes — humanize, analyses list, analyses detail with tests"
 ```
 
 ---
@@ -1042,7 +1082,13 @@ git commit -m "feat: analyzer UI — text input, highlights, finding tooltips"
 
 Client component that shows word-level diff between original and humanized text. Words removed are `text-red-500 line-through`, words added are `text-green-600 font-medium`. Takes `original: string` and `humanized: string` props.
 
-Implement inline word-level diff: split both texts on whitespace, iterate with two pointers, classify words as shared/removed/added.
+Implement word-level diff using LCS (Longest Common Subsequence) algorithm:
+1. Split both texts into word arrays
+2. Compute LCS table between the two word arrays
+3. Backtrack to produce a sequence of `keep`, `remove`, `add` operations
+4. Render each operation with appropriate styling
+
+This is more correct than a two-pointer approach for rewritten text where words may be reordered or substituted in the middle. The LCS algorithm handles insertions and deletions gracefully for LinkedIn post lengths (< 3000 chars, typically < 500 words).
 
 - [ ] **Step 2: Create humanize button at `components/humanizer/humanize-button.tsx`**
 
@@ -1109,7 +1155,10 @@ Logic:
 - On "Analizza" click: run `analyzeText()` from `lib/analyzer/engine.ts` client-side
 - Check localStorage `veravoce_free_analyses` — if >= 1 and not authenticated, show `AuthGate`
 - If authenticated, show `HumanizeButton`. On click, POST to `/api/humanize` with text + findings + scores
-- Save results to localStorage for free analysis
+- Save results to localStorage `veravoce_last_analysis` (cached result so returning visitors can see it)
+- On mount, check `veravoce_last_analysis` in localStorage — if present, restore the result and skip to results phase
+- On "Rigenera proposta" click: POST to `/api/humanize` again with the same text/findings — this creates a **new** `analyses` row (not an update)
+- Show "Vedi regole applicate" button in humanized phase — scrolls to / opens the findings panel showing which rules triggered
 
 - [ ] **Step 2: Verify the full flow**
 
@@ -1180,7 +1229,7 @@ Client component. Shows top 5 most violated rules as a simple ranked list with c
 
 Server component (fetches user server-side to verify auth). Renders:
 - H1 "La tua dashboard"
-- Average humanity score card
+- Average humanity score card (computed as `100 - AVG(overall_score)` — the `overall_score` is the AI score, so humanity = 100 minus that)
 - Score trend chart
 - Recurring patterns
 - Analysis history
